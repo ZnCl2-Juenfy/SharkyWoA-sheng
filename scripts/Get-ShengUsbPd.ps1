@@ -1,4 +1,4 @@
-# Read QcomAudio's volatile BM_PD_SAMPLE. No writes or PD requests.
+# Read one volatile QcomAudio PD sample. No writes or PD requests.
 [CmdletBinding()]
 param([switch]$Json)
 
@@ -10,24 +10,26 @@ function Format-ShengBcdVersion([uint32]$Value) {
     return ('{0}.{1}' -f [int]$digits.Substring(0, 2), $minor)
 }
 
-function ConvertFrom-ShengSourcePdo([uint32]$Raw, [int]$Position) {
+function ConvertFrom-ShengPdo([uint32]$Raw, [int]$Position, [switch]$Sink) {
     $p = [ordered]@{ Position = $Position; Raw = '0x{0:X8}' -f $Raw; Type = 'Unknown' }
+    $current = if ($Sink) { 'OperatingMa' } else { 'MaxCurrentMa' }
+    $power = if ($Sink) { 'OperatingWatts' } else { 'MaxWatts' }
     switch ($Raw -shr 30) {
         0 {
             $p.Type = 'Fixed'
             $p.VoltageMv = (($Raw -shr 10) -band 1023) * 50
-            $p.MaxCurrentMa = ($Raw -band 1023) * 10
-            $p.MaxWatts = $p.VoltageMv * $p.MaxCurrentMa / 1000000.0
+            $p[$current] = ($Raw -band 1023) * 10
+            $p[$power] = $p.VoltageMv * $p[$current] / 1000000.0
         }
         { $_ -eq 1 -or $_ -eq 2 } {
             $p.MinMv = (($Raw -shr 10) -band 1023) * 50
             $p.MaxMv = (($Raw -shr 20) -band 1023) * 50
             if ($_ -eq 1) {
                 $p.Type = 'Battery'
-                $p.MaxWatts = ($Raw -band 1023) * 0.25
+                $p[$power] = ($Raw -band 1023) * 0.25
             } else {
                 $p.Type = 'Variable'
-                $p.MaxCurrentMa = ($Raw -band 1023) * 10
+                $p[$current] = ($Raw -band 1023) * 10
             }
         }
         3 {
@@ -37,21 +39,71 @@ function ConvertFrom-ShengSourcePdo([uint32]$Raw, [int]$Position) {
                 $p.MinMv = (($Raw -shr 8) -band 255) * 100
                 $p.MaxMv = (($Raw -shr 17) -band 255) * 100
                 $p.MaxCurrentMa = ($Raw -band 127) * 50
-                $p.PowerLimited = [bool]($Raw -band 0x08000000)
+                if (!$Sink) { $p.PowerLimited = [bool]($Raw -band 0x08000000) }
             }
         }
     }
     [pscustomobject]$p
 }
 
+function Test-ShengSprPdos($Pdos, [string]$CurrentField) {
+    if (!$Pdos.Count -or $Pdos[0].Type -ne 'Fixed' -or $Pdos[0].VoltageMv -ne 5000) { return $false }
+    $seen = @{}
+    $lastMv = 0
+    foreach ($p in $Pdos) {
+        if ($seen.ContainsKey($p.Raw)) { return $false }
+        $seen[$p.Raw] = $true
+        # SPR fixed supplies precede the other objects, in increasing voltage order.
+        if ($p.Type -ne 'Fixed') { $lastMv = 20000; continue }
+        if ($p.VoltageMv -le $lastMv -or $p.VoltageMv -gt 20000 -or
+            !$p.$CurrentField -or $p.$CurrentField -gt 5000) { return $false }
+        $lastMv = $p.VoltageMv
+    }
+    return $true
+}
+
+function Get-ShengFixedOverlap($SourcePdos, $SinkPdos) {
+    if (!(Test-ShengSprPdos $SourcePdos MaxCurrentMa) -or !(Test-ShengSprPdos $SinkPdos OperatingMa)) {
+        return [pscustomobject]@{ Reason = 'Invalid or duplicate PDOs'; Estimate = $null }
+    }
+    $offers = @($SourcePdos | Where-Object Type -eq Fixed)
+    $needs = @($SinkPdos | Where-Object Type -eq Fixed)
+    $mirrored = $offers.Count -eq $needs.Count
+    $best = $null
+    foreach ($offer in $offers) {
+        foreach ($need in $needs) {
+            if ($offer.Position -eq $need.Position -and ($offer.VoltageMv -ne $need.VoltageMv -or
+                $offer.MaxCurrentMa -ne $need.OperatingMa)) { $mirrored = $false }
+            if ($offer.VoltageMv -ne $need.VoltageMv) { continue }
+            $ma = [Math]::Min($offer.MaxCurrentMa, $need.OperatingMa)
+            $watts = $offer.VoltageMv * $ma / 1000000.0
+            if (!$best -or $watts -gt $best.Watts) {
+                $best = [pscustomobject]@{
+                    SourcePosition = $offer.Position
+                    SinkPosition = $need.Position
+                    VoltageMv = $offer.VoltageMv
+                    CurrentMa = $ma
+                    Watts = $watts
+                }
+            }
+        }
+    }
+    if ($mirrored) { return [pscustomobject]@{ Reason = 'Identical fixed profiles'; Estimate = $null } }
+    return [pscustomobject]@{ Reason = $null; Estimate = $best }
+}
+
 function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
-    if ($Sample.Length -ne 96) { throw 'Invalid QcomAudio SampleV1 size.' }
+    if ($Sample.Length -notin 96,152) { throw 'Invalid QcomAudio PD sample size.' }
+    $v2 = $Sample.Length -eq 152
     $stamp = [BitConverter]::ToUInt64($Sample, 0)
     if (!$stamp -or $stamp -gt $Now100ns -or ($Now100ns - $stamp) -gt 750000000) {
         throw 'Stale USB PD telemetry. Check the device and try again.'
     }
-    $d = for ($i = 0; $i -lt 96; $i += 4) { [BitConverter]::ToUInt32($Sample, $i) }
+    $d = for ($i = 0; $i -lt $Sample.Length; $i += 4) { [BitConverter]::ToUInt32($Sample, $i) }
     if ($d[8] -gt 7) { throw 'Invalid source PDO count.' }
+    if ($v2 -and ($d[24] -gt 7 -or $d[25] -gt 4 -or $d[26] -gt 1 -or $d[27] -gt 3)) {
+        throw 'Invalid QcomAudio SampleV2 count, state or flags.'
+    }
     $ready = [bool]$d[2]
     $connected = $ready -and ($d[6] -band 0x80000)
     $source = $connected -and ($d[6] -band 0x100000)
@@ -60,9 +112,25 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
     $online = [bool]$d[10] -and (!$ready -or $sink)
     $profiles = @(
         if ($pd) {
-            for ($i = 0; $i -lt $d[8]; $i++) { ConvertFrom-ShengSourcePdo $d[17 + $i] ($i + 1) }
+            for ($i = 0; $i -lt $d[8]; $i++) { ConvertFrom-ShengPdo $d[17 + $i] ($i + 1) }
         }
     )
+    $sourceComplete = $null
+    $sinkState = 'Unknown'
+    if ($pd -and $v2) {
+        $sourceComplete = [bool]$d[26] -and !$d[9] -and $profiles.Count -gt 0
+        $sinkState = @('Unknown','Complete','Unsupported','Failed','Pending')[$d[25]]
+    }
+    $sinkProfiles = @(
+        if ($sinkState -eq 'Complete') {
+            for ($i = 0; $i -lt $d[24]; $i++) { ConvertFrom-ShengPdo $d[31 + $i] ($i + 1) -Sink }
+        }
+    )
+    $overlap = if ($sourceComplete -and $sinkState -eq 'Complete') {
+        Get-ShengFixedOverlap $profiles $sinkProfiles
+    } else {
+        [pscustomobject]@{ Reason = 'Complete source and sink lists required'; Estimate = $null }
+    }
     $request = $null
     if ($pd -and $d[7]) {
         $rdo = $d[7]
@@ -80,6 +148,7 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
                     $r.OperatingMa = ($rdo -band 127) * 50
                 }
             }
+            if ($r.Type -in 'Fixed','PPS') { $r.OperatingWatts = $r.VoltageMv * $r.OperatingMa / 1000000.0 }
         }
         $request = [pscustomobject]$r
     }
@@ -95,19 +164,30 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         $protocol = @('Unknown','USB SDP','USB DCP','USB CDP','USB ACA','USB Type-C','PD','PD DRP','PPS','Apple Brick')[$portType]
     }
     [pscustomobject]@{
+        SampleVersion = $(if ($v2) { 2 } else { 1 })
         AgeSeconds = [math]::Round(($Now100ns - $stamp) / 1e7, 2)
         Protocol = $protocol
         UcsiReady = $ready
         UcsiVersion = Format-ShengBcdVersion $d[3]
+        UcsiFeatures = $(if ($v2 -and $ready) { '0x{0:X8}' -f $d[30] })
         ConnectorStatus = '0x{0:X8}' -f $d[6]
         LocalPdVersion = Format-ShengBcdVersion $d[4]
         ConnectionPdVersion = $(if ($pd -and $d[3] -ge 0x0120) { Format-ShengBcdVersion $d[5] })
         PdoQueryUnsupported = $pd -and [bool]$d[9]
+        SourcePdosComplete = $sourceComplete
         SourcePdos = $profiles
+        SinkPdoQueryState = $sinkState
+        SinkPdos = $sinkProfiles
+        FixedOverlapEstimate = $overlap.Estimate
+        FixedOverlapUnavailableReason = $overlap.Reason
         Request = $request
+        RequestedWatts = $request.OperatingWatts
         UsbOnlineReported = $online
         UsbVoltageMv = $(if ($online -and $d[13]) { $d[13] })
         UsbCurrentMa = $(if ($online -and $d[14]) { $d[14] })
+        MeasuredWatts = $(if ($online -and $d[13] -and $d[14]) { $d[13] * $d[14] / 1000000.0 })
+        UsbCurrentMaxMa = $(if ($online -and $v2 -and ($d[27] -band 1)) { $d[28] })
+        UsbInputLimitMa = $(if ($online -and $v2 -and ($d[27] -band 2)) { $d[29] })
         RealType = $(if ($online) { $d[11] })
         AdapterType = $(if ($online) { $d[12] })
         XiaomiPdo2Raw = $(if ($online -and $d[15]) { '0x{0:X8}' -f $d[15] })
@@ -124,17 +204,37 @@ function Get-ShengInterruptTime {
     return $now
 }
 
-function Get-ShengUsbPd {
+function Read-ShengUsbPdValue([string]$Name) {
     $path = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\QcomAudio\PdTelemetry'
-    $sample = [Microsoft.Win32.Registry]::GetValue($path, 'SampleV1', $null)
-    if ($sample -isnot [byte[]]) { throw 'No PD sample. Check that QcomAudio 2.4.25.4 or newer is running and restart Windows if the update is pending.' }
-    ConvertFrom-ShengUsbPdSample $sample (Get-ShengInterruptTime)
+    return ,([Microsoft.Win32.Registry]::GetValue($path, $Name, $null))
+}
+
+function Get-ShengUsbPd {
+    foreach ($name in 'SampleV2','SampleV1') {
+        $sample = Read-ShengUsbPdValue $name
+        if ($null -eq $sample) { continue }
+        $size = if ($name -eq 'SampleV2') { 152 } else { 96 }
+        if ($sample -isnot [byte[]] -or $sample.Length -ne $size) { throw "Invalid QcomAudio $name." }
+        return ConvertFrom-ShengUsbPdSample $sample (Get-ShengInterruptTime)
+    }
+    throw 'No PD sample. Check that QcomAudio 2.4.25.4 or newer is running and restart Windows if the update is pending.'
 }
 
 function Format-ShengUsbPd($Report) {
-    $Report | Select-Object -Property * -ExcludeProperty SourcePdos,Request | Format-List
-    if ($Report.Request) { $Report.Request | Format-List }
-    $Report.SourcePdos | Format-Table Position,Type,VoltageMv,MinMv,MaxMv,MaxCurrentMa,MaxWatts,Raw -AutoSize
+    $Report | Select-Object -Property * -ExcludeProperty SourcePdos,SinkPdos,Request,FixedOverlapEstimate | Format-List
+    if ($Report.Request) { 'PD request'; $Report.Request | Format-List }
+    if ($Report.FixedOverlapEstimate) {
+        'Highest fixed PDO overlap estimate (excludes PPS and runtime limits)'
+        $Report.FixedOverlapEstimate | Format-List
+    }
+    if ($Report.SourcePdos.Count) {
+        'Partner source PDOs'
+        $Report.SourcePdos | Format-Table Position,Type,VoltageMv,MinMv,MaxMv,MaxCurrentMa,MaxWatts,Raw -AutoSize
+    }
+    if ($Report.SinkPdos.Count) {
+        'Local sink PDOs'
+        $Report.SinkPdos | Format-Table Position,Type,VoltageMv,MinMv,MaxMv,OperatingMa,OperatingWatts,MaxCurrentMa,Raw -AutoSize
+    }
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
