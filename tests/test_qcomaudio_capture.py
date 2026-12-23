@@ -12,4 +12,4 @@ from drivers.QcomAudio.tests.test_capture import CaptureTest  # noqa: E402,F401
 
 class CapturePackageTest(unittest.TestCase):
     def test_version(self):
-        self.assertIn('2.4.25.3', (DRIVER / 'QcomAudio.inf').read_text(encoding='utf-8'))
+        self.assertIn('2.4.25.4', (DRIVER / 'QcomAudio.inf').read_text(encoding='utf-8'))
