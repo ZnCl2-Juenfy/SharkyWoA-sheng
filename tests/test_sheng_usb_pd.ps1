@@ -1,6 +1,8 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../scripts/Get-ShengUsbPd.ps1"
 
+if ((Get-ShengInterruptTime) -le 0) { throw 'Missing Windows interrupt clock' }
+
 $data = [byte[]]::new(96)
 function Set-Field([int]$Index, [uint32]$Value) {
     [BitConverter]::GetBytes($Value).CopyTo($data, ($Index * 4))
@@ -32,6 +34,8 @@ Set-Field 21 ((400 -shl 10) -bor 450)
 Set-Field 22 ([Convert]::ToUInt32('C0DC213C',16))
 Set-Field 23 ([Convert]::ToUInt32('C1A42164',16))
 $a = Read-Fixture
+$text = Format-ShengUsbPd $a | Out-String -Width 180
+if ($text -notmatch 'USB PD' -or $text -notmatch 'OperatingMa' -or $text -notmatch 'PPS') { throw 'Incomplete PD report' }
 if ($a.Protocol -ne 'USB PD' -or $a.UcsiVersion -ne '1.1' -or $a.LocalPdVersion -ne '3.0' -or
     $a.ConnectionPdVersion -or $a.AgeSeconds -ne 0.2) { throw 'Local capability mistaken for connection PD version' }
 if ($a.SourcePdos.Count -ne 7 -or $a.SourcePdos[4].MaxWatts -ne 90 -or $a.SourcePdos[5].Type -ne 'PPS' -or
@@ -57,6 +61,11 @@ Set-Field 2 0
 Set-Field 11 8
 $a = Read-Fixture
 if ($a.Protocol -ne 'USB PD PPS' -or $a.ConnectionPdVersion) { throw 'Bad battery manager fallback' }
+Set-Field 11 2
+if ((Read-Fixture).Protocol -ne 'USB DCP') { throw 'Bad DCP fallback' }
+Set-Field 11 0
+Set-Field 12 5
+if ((Read-Fixture).Protocol -ne 'USB Type-C') { throw 'Bad Type-C fallback' }
 Assert-Rejected { ConvertFrom-ShengUsbPdSample $data 800000000 }
 Assert-Rejected { ConvertFrom-ShengUsbPdSample $data 9999999 }
 Assert-Rejected { ConvertFrom-ShengUsbPdSample ([byte[]]::new(95)) 12000000 }

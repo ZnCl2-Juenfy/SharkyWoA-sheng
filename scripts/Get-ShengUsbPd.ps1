@@ -84,12 +84,15 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         $request = [pscustomobject]$r
     }
     $protocol = 'Unknown'
+    $portType = if ($d[11]) { $d[11] } else { $d[12] }
     if ($ready -and !$connected) { $protocol = 'Disconnected' }
     elseif ($source) { $protocol = 'Source' }
-    elseif ($pd -or ($online -and ($d[11] -in 6,7,8 -or $d[12] -in 6,7,8))) {
+    elseif ($pd -or ($online -and $portType -in 6,7,8)) {
         $protocol = 'USB PD'
         if ($request.Type -eq 'PPS' -or (($null -eq $request -or $request.Type -eq 'Unknown') -and
-            $online -and ($d[11] -eq 8 -or $d[12] -eq 8))) { $protocol = 'USB PD PPS' }
+            $online -and $portType -eq 8)) { $protocol = 'USB PD PPS' }
+    } elseif ($online -and $portType -in 1,2,3,4,5,9) {
+        $protocol = @('Unknown','USB SDP','USB DCP','USB CDP','USB ACA','USB Type-C','PD','PD DRP','PPS','Apple Brick')[$portType]
     }
     [pscustomobject]@{
         AgeSeconds = [math]::Round(($Now100ns - $stamp) / 1e7, 2)
@@ -112,25 +115,31 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
     }
 }
 
+function Get-ShengInterruptTime {
+    if (!('Sheng.PdClock' -as [type])) {
+        Add-Type -Namespace Sheng -Name PdClock -MemberDefinition '[System.Runtime.InteropServices.DllImport("api-ms-win-core-realtime-l1-1-1.dll")] public static extern void QueryInterruptTime(out ulong time);'
+    }
+    [uint64]$now = 0
+    [Sheng.PdClock]::QueryInterruptTime([ref]$now)
+    return $now
+}
+
 function Get-ShengUsbPd {
     $path = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\QcomAudio\PdTelemetry'
     $sample = [Microsoft.Win32.Registry]::GetValue($path, 'SampleV1', $null)
     if ($sample -isnot [byte[]]) { throw 'No PD sample. Check that QcomAudio 2.4.25.4 or newer is running and restart Windows if the update is pending.' }
-    if (!('Sheng.PdClock' -as [type])) {
-        Add-Type -Namespace Sheng -Name PdClock -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll")] public static extern void QueryInterruptTime(out ulong time);'
-    }
-    [uint64]$now = 0
-    [Sheng.PdClock]::QueryInterruptTime([ref]$now)
-    ConvertFrom-ShengUsbPdSample $sample $now
+    ConvertFrom-ShengUsbPdSample $sample (Get-ShengInterruptTime)
+}
+
+function Format-ShengUsbPd($Report) {
+    $Report | Select-Object -Property * -ExcludeProperty SourcePdos,Request | Format-List
+    if ($Report.Request) { $Report.Request | Format-List }
+    $Report.SourcePdos | Format-Table Position,Type,VoltageMv,MinMv,MaxMv,MaxCurrentMa,MaxWatts,Raw -AutoSize
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
     $report = Get-ShengUsbPd
     if ($Json) { $report | ConvertTo-Json -Depth 5 }
-    else {
-        $report | Format-List -Property * -ExcludeProperty SourcePdos,Request
-        if ($report.Request) { $report.Request | Format-List }
-        $report.SourcePdos | Format-Table Position,Type,VoltageMv,MinMv,MaxMv,MaxCurrentMa,MaxWatts,Raw -AutoSize
-    }
+    else { Format-ShengUsbPd $report }
 }
