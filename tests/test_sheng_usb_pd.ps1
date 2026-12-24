@@ -136,6 +136,9 @@ if ($a.MeasuredWatts -ne 2.2464 -or $a.RequestedWatts -ne 18 -or $a.SourcePdos[3
     $a.ContractStatus -ne 'Inconsistent' -or $a.ContractWarnings.Count -ne 2 -or $a.FixedOverlapEstimate) {
     throw 'Dock request or capability mistaken for measured input'
 }
+Set-Field 11 0x80
+Set-Field 12 2
+if (!(Read-Fixture).BcTypeConflict) { throw 'Missed HVDCP/DCP fallback while UCSI still reported PD' }
 Set-Field 11 6
 Set-Field 12 6
 foreach ($n in 1..4) {
@@ -229,6 +232,9 @@ if ($a.SampleVersion -ne 3 -or $a.UsbType -ne 1 -or $a.UsbRealType -ne 7 -or $a.
     $a.UsbVoltageMaxMv -ne 20000 -or $a.UsbVoltageMv -ne 19900 -or $a.TypecCompliant -ne 0 -or
     $a.UsbTempRaw -ne 321 -or $a.UsbMoistureRaw -ne 0 -or $a.UcsiRechecks -ne 2 -or
     $a.FixedOverlapEstimate.Watts -ne 40) { throw 'V3 fields or V2 prefix decoded incorrectly' }
+Set-Field 39 0x80
+if (!(Read-Fixture).BcTypeConflict) { throw 'USB_REAL_TYPE conflict hidden by Xiaomi RealType' }
+$data = $v3.Clone()
 $names = @('UsbRealType','UsbVoltageMaxMv','UsbType','TypecCompliant','UsbTempRaw','UsbMoistureRaw')
 foreach ($i in 0..5) {
     Set-Field 38 (1 -shl $i)

@@ -191,12 +191,16 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
     # Match the driver's charger classification. RealType takes precedence
     # over AdapterType, which can still show SDP on a PD connection.
     $portType = if ($d[11]) { $d[11] } else { $d[12] }
-    $bcTypeConflict = $pd -and $online -and $portType -in 1,2,3,4,9
+    # sheng's qti_battery_charger.c also reports HVDCP and floating USB
+    # ports as 0x80..0x84. Do not infer the negotiated voltage from them.
+    $legacyTypes = @(1,2,3,4,9,0x80,0x81,0x82,0x83,0x84)
+    $usbRealType = if ($extra -band 1) { $d[39] }
+    $bcTypeConflict = $pd -and $online -and ($portType -in $legacyTypes -or $usbRealType -in $legacyTypes)
     if ($measuredMatchesRequest -eq $false) {
         $contractWarnings += ('Measured voltage {0} mV conflicts with RDO voltage {1} mV' -f $d[13], $request.VoltageMv)
     }
     if ($bcTypeConflict) {
-        $contractWarnings += ('Battery manager reports USB types {0}/{1} while UCSI reports PD' -f $d[11], $d[12])
+        $contractWarnings += ('Battery manager reports USB types RealType={0}, AdapterType={1}, USB_REAL_TYPE={2} while UCSI reports PD' -f $d[11], $d[12], $(if ($null -eq $usbRealType) { 'unknown' } else { $usbRealType }))
     }
     $contractStatus = if ($contractWarnings.Count) { 'Inconsistent' }
                       elseif ($measuredMatchesRequest -eq $true) { 'Consistent' }
@@ -253,7 +257,7 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         RealType = $(if ($online) { $d[11] })
         AdapterType = $(if ($online) { $d[12] })
         # The USB property namespace is separate from Xiaomi's RealType.
-        UsbRealType = $(if ($extra -band 1) { $d[39] })
+        UsbRealType = $usbRealType
         UsbVoltageMaxMv = $(if ($extra -band 2) { $d[40] })
         UsbType = $(if ($extra -band 4) { $d[41] })
         TypecCompliant = $(if ($extra -band 8) { $d[42] })
