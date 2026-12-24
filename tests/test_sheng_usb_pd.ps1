@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/../scripts/Get-ShengUsbPd.ps1"
 
-if ((Get-ShengInterruptTime) -le 0) { throw 'Missing Windows interrupt clock' }
+if ($env:OS -eq 'Windows_NT' -and (Get-ShengInterruptTime) -le 0) { throw 'Missing Windows interrupt clock' }
 
 $data = [byte[]]::new(96)
 function Set-Field([int]$Index, [uint32]$Value) {
@@ -43,7 +43,8 @@ if ($a.Protocol -ne 'USB PD' -or $a.UcsiVersion -ne '1.1' -or $a.LocalPdVersion 
     $a.ConnectionPdVersion -or $a.AgeSeconds -ne 0.2) { throw 'Local capability mistaken for connection PD version' }
 if ($a.SourcePdos.Count -ne 7 -or $a.SourcePdos[4].MaxWatts -ne 90 -or $a.SourcePdos[5].Type -ne 'PPS' -or
     $a.SourcePdos[5].MinMv -ne 3300 -or $a.SourcePdos[5].MaxMv -ne 11000 -or $a.SourcePdos[5].MaxCurrentMa -ne 3000) { throw 'Bad PDOs' }
-if ($a.Request.Position -ne 5 -or $a.Request.VoltageMv -ne 20000 -or $a.Request.OperatingMa -ne 1500 -or
+if ($a.ContractStatus -ne 'Consistent' -or $null -ne $a.SinkListsRequestedVoltage -or
+    $a.Request.Position -ne 5 -or $a.Request.VoltageMv -ne 20000 -or $a.Request.OperatingMa -ne 1500 -or
     $a.UsbVoltageMv -ne 19900 -or $a.UsbCurrentMa -ne 900) { throw 'Mixed up request and measurements' }
 Set-Field 3 0x0200
 Set-Field 7 ((6 -shl 28) -bor (450 -shl 9) -bor 40)
@@ -53,7 +54,8 @@ if ($a.Protocol -ne 'USB PD PPS' -or $a.ConnectionPdVersion -ne '3.1' -or $a.Req
 Set-Field 8 0
 Set-Field 9 1
 $a = Read-Fixture
-if (!$a.PdoQueryUnsupported -or $a.SourcePdos.Count -or $a.Request.Type -ne 'Unknown' -or $a.Request.VoltageMv) { throw 'Guessed missing PDO' }
+if (!$a.PdoQueryUnsupported -or $a.SourcePdos.Count -or $a.Request.Type -ne 'Unknown' -or $a.Request.VoltageMv -or
+    $a.ContractStatus -ne 'Unknown' -or $null -ne $a.MeasuredMatchesRequest) { throw 'Guessed missing PDO' }
 Set-Field 6 0x001b0000
 $a = Read-Fixture
 if ($a.Protocol -ne 'Source' -or $a.Request -or $a.UsbVoltageMv) { throw 'Power source treated as sink' }
@@ -103,8 +105,63 @@ if ($a.MeasuredWatts -ne 17.91 -or $a.RequestedWatts -ne 30 -or $a.UsbCurrentMax
     $a.UsbInputLimitMa -ne 1100 -or $best.Watts -ne 40 -or $best.SourcePosition -ne 5 -or
     $best.SinkPosition -ne 3 -or $best.VoltageMv -ne 20000 -or $best.CurrentMa -ne 2000 -or
     $a.FixedOverlapUnavailableReason) { throw 'Mixed up measurements, request, limits and fixed overlap' }
+if (!$a.SinkListsRequestedVoltage -or !$a.MeasuredMatchesRequest -or $a.BcTypeConflict -or
+    $a.ContractStatus -ne 'Consistent' -or $a.ContractWarnings.Count) { throw 'Valid PD contract was marked inconsistent' }
 Set-Field 33 ((400 -shl 10) -bor 100)
 if ((Read-Fixture).FixedOverlapEstimate.Watts -ne 27) { throw 'Failed to select source-limited 9V/3A profile' }
+$data = $v2.Clone()
+# Dock advertises 5/9/15/20 V. A local list containing only 5 V can coexist
+# with a 9 V request, so check the request against independent USB readings.
+Set-Field 8 4
+Set-Field 17 0x0A01912C
+Set-Field 19 0x0004B12C
+Set-Field 20 0x00064145
+Set-Field 24 1
+Set-Field 31 0x2601912C
+Set-Field 12 1
+Set-Field 7 0x230320C8
+Set-Field 13 8980
+$a = Read-Fixture
+if ($a.SinkListsRequestedVoltage -ne $false -or $a.FixedOverlapEstimate -or
+    $a.ContractStatus -ne 'Consistent' -or $a.BcTypeConflict -or $a.ContractWarnings.Count) {
+    throw 'A 5 V sink list or legacy AdapterType overrode a measured 9 V PD request'
+}
+Set-Field 11 1
+Set-Field 13 4992
+Set-Field 14 450
+Set-Field 28 500
+Set-Field 29 500
+$a = Read-Fixture | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+if ($a.MeasuredWatts -ne 2.2464 -or $a.RequestedWatts -ne 18 -or $a.SourcePdos[3].MaxWatts -ne 65 -or
+    $a.ContractStatus -ne 'Inconsistent' -or $a.ContractWarnings.Count -ne 2 -or $a.FixedOverlapEstimate) {
+    throw 'Dock request or capability mistaken for measured input'
+}
+Set-Field 11 6
+Set-Field 12 6
+foreach ($n in 1..4) {
+    $mv = @(5000,9000,15000,20000)[$n - 1]
+    Set-Field 7 (($n -shl 28) -bor (200 -shl 10) -bor 200)
+    Set-Field 13 $mv
+    Set-Field 24 $n
+    Set-Field (30 + $n) (([int]($mv / 50) -shl 10) -bor 200)
+    $a = Read-Fixture
+    if ($a.ContractStatus -ne 'Consistent' -or !$a.SinkListsRequestedVoltage -or
+        $a.FixedOverlapEstimate.VoltageMv -ne $mv -or $a.RequestedWatts -ne $mv / 500) {
+        throw "Unexpected fixed PDO overlap or request for $mv mV"
+    }
+}
+$data = $v2.Clone()
+Set-Field 13 5000
+$a = Read-Fixture
+if ($a.MeasuredMatchesRequest -ne $false -or $a.FixedOverlapEstimate -or
+    $a.ContractStatus -ne 'Inconsistent' -or $a.ContractWarnings.Count -ne 1 -or
+    $a.ContractWarnings[0] -notmatch 'Measured voltage') { throw 'Measured voltage mismatch was not diagnosed' }
+$data = $v2.Clone()
+Set-Field 11 1
+$a = Read-Fixture
+if (!$a.BcTypeConflict -or $a.FixedOverlapEstimate -or $a.ContractStatus -ne 'Inconsistent' -or
+    $a.ContractWarnings.Count -ne 1 -or $a.ContractWarnings[0] -notmatch 'Battery manager reports USB types') { throw 'BC type conflict was not diagnosed' }
+$data = $v2.Clone()
 Set-Field 27 1
 $a = Read-Fixture
 if ($a.UsbCurrentMaxMa -ne 3000 -or $null -ne $a.UsbInputLimitMa) { throw 'Invalid input limit leaked' }
@@ -120,6 +177,8 @@ foreach ($status in 0,0x001b0000) {
     Set-Field 6 $status
     $a = Read-Fixture
     if ($a.SinkPdos.Count -or $a.FixedOverlapEstimate -or $a.MeasuredWatts -or $a.RequestedWatts -or
+        $a.ContractStatus -ne 'Unknown' -or $a.ContractWarnings.Count -or $a.BcTypeConflict -or
+        $null -ne $a.MeasuredMatchesRequest -or $null -ne $a.SinkListsRequestedVoltage -or
         $a.UsbCurrentMaxMa -or $a.UsbInputLimitMa) { throw 'Old measurements or profiles leaked after detach or role swap' }
 }
 $data = $v2.Clone()
@@ -154,11 +213,75 @@ Set-Field 25 1
 Set-Field 27 4
 Assert-Rejected { Read-Fixture }
 
+$data = [byte[]]::new(184)
+$v2.CopyTo($data, 0)
+Set-Field 38 63
+Set-Field 39 7
+Set-Field 40 20000
+Set-Field 41 1
+Set-Field 42 0
+Set-Field 43 321
+Set-Field 44 0
+Set-Field 45 2
+$v3 = $data.Clone()
+$a = Read-Fixture | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+if ($a.SampleVersion -ne 3 -or $a.UsbType -ne 1 -or $a.UsbRealType -ne 7 -or $a.RealType -ne 6 -or
+    $a.UsbVoltageMaxMv -ne 20000 -or $a.UsbVoltageMv -ne 19900 -or $a.TypecCompliant -ne 0 -or
+    $a.UsbTempRaw -ne 321 -or $a.UsbMoistureRaw -ne 0 -or $a.UcsiRechecks -ne 2 -or
+    $a.FixedOverlapEstimate.Watts -ne 40) { throw 'V3 fields or V2 prefix decoded incorrectly' }
+$names = @('UsbRealType','UsbVoltageMaxMv','UsbType','TypecCompliant','UsbTempRaw','UsbMoistureRaw')
+foreach ($i in 0..5) {
+    Set-Field 38 (1 -shl $i)
+    $a = Read-Fixture
+    foreach ($name in $names) {
+        if (($null -ne $a.$name) -ne ($name -eq $names[$i])) { throw "Incorrect validity bit for $name" }
+    }
+}
+Set-Field 38 64
+Assert-Rejected { Read-Fixture }
+foreach ($status in 0,0x001b0000) {
+    $data = $v3.Clone()
+    Set-Field 6 $status
+    $a = Read-Fixture
+    foreach ($name in ($names + 'UcsiRechecks')) {
+        if ($null -ne $a.$name) { throw "Stale $name after detach or role swap" }
+    }
+}
+$data = $v3.Clone()
+Set-Field 10 0
+$a = Read-Fixture
+foreach ($name in $names) {
+    if ($null -ne $a.$name) { throw "Offline $name leaked" }
+}
+if ($a.UcsiRechecks -ne 2) { throw 'Lost UCSI recheck count on offline battery manager sample' }
+
+# Invalid requests must not be counted as verified power even if voltage matches.
+foreach ($rdo in 0x000320C8,0x50000000,0x5007D1F4,0x60070646,0x6007D028) {
+    $data = $v3.Clone()
+    Set-Field 7 $rdo
+    $a = Read-Fixture
+    if ($a.ContractStatus -ne 'Inconsistent' -or $null -ne $a.RequestedWatts -or
+        $a.FixedOverlapEstimate) { throw "Invalid RDO accepted: $rdo" }
+}
+$data = $v3.Clone()
+Set-Field 26 0
+$a = Read-Fixture
+if ($a.ContractStatus -ne 'Unknown' -or $a.RequestedWatts -or $a.Request.VoltageMv) {
+    throw 'Partial PDO list used to decode RDO'
+}
+
 # Mock only reads, leaving the real registry untouched.
 function Get-ShengInterruptTime { 12000000 }
 function Read-ShengUsbPdValue([string]$Name) { return ,$values[$Name] }
-$values = @{ SampleV1 = $v1; SampleV2 = $v2 }
-if ((Get-ShengUsbPd).SampleVersion -ne 2) { throw 'V2 not preferred' }
+$values = @{ SampleV1 = $v1; SampleV2 = $v2; SampleV3 = $v3 }
+if ((Get-ShengUsbPd).SampleVersion -ne 3) { throw 'V3 not preferred' }
+$values.SampleV3 = $v2
+Assert-Rejected { Get-ShengUsbPd }
+$values.SampleV3 = [byte[]]::new(184)
+Assert-Rejected { Get-ShengUsbPd }
+$values.Remove('SampleV3')
+$a = Get-ShengUsbPd
+if ($a.SampleVersion -ne 2 -or $null -ne $a.UsbRealType -or $null -ne $a.UcsiRechecks) { throw 'V2 fallback failed' }
 $values.SampleV2 = $v1
 Assert-Rejected { Get-ShengUsbPd }
 $values.SampleV2 = [byte[]]::new(152)

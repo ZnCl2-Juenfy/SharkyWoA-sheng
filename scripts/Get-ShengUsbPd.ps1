@@ -93,8 +93,9 @@ function Get-ShengFixedOverlap($SourcePdos, $SinkPdos) {
 }
 
 function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
-    if ($Sample.Length -notin 96,152) { throw 'Invalid QcomAudio PD sample size.' }
-    $v2 = $Sample.Length -eq 152
+    if ($Sample.Length -notin 96,152,184) { throw 'Invalid QcomAudio PD sample size.' }
+    $v2 = $Sample.Length -ge 152
+    $v3 = $Sample.Length -eq 184
     $stamp = [BitConverter]::ToUInt64($Sample, 0)
     if (!$stamp -or $stamp -gt $Now100ns -or ($Now100ns - $stamp) -gt 750000000) {
         throw 'Stale USB PD telemetry. Check the device and try again.'
@@ -104,12 +105,14 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
     if ($v2 -and ($d[24] -gt 7 -or $d[25] -gt 4 -or $d[26] -gt 1 -or $d[27] -gt 3)) {
         throw 'Invalid QcomAudio SampleV2 count, state or flags.'
     }
+    if ($v3 -and $d[38] -gt 63) { throw 'Invalid QcomAudio SampleV3 flags.' }
     $ready = [bool]$d[2]
     $connected = $ready -and ($d[6] -band 0x80000)
     $source = $connected -and ($d[6] -band 0x100000)
     $sink = $connected -and !$source
     $pd = $sink -and ((($d[6] -shr 16) -band 7) -eq 3)
     $online = [bool]$d[10] -and (!$ready -or $sink)
+    $extra = if ($v3 -and $online) { $d[38] } else { 0 }
     $profiles = @(
         if ($pd) {
             for ($i = 0; $i -lt $d[8]; $i++) { ConvertFrom-ShengPdo $d[17 + $i] ($i + 1) }
@@ -132,11 +135,19 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         [pscustomobject]@{ Reason = 'Complete source and sink lists required'; Estimate = $null }
     }
     $request = $null
+    $contractWarnings = @()
     if ($pd -and $d[7]) {
         $rdo = $d[7]
         $index = $rdo -shr 28
         $r = [ordered]@{ Raw = '0x{0:X8}' -f $rdo; Position = $index; Type = 'Unknown' }
-        if ($index -ge 1 -and $index -le $profiles.Count) {
+        # Keep the raw request visible when discovery is incomplete, without
+        # assigning it a voltage or power based on an untrusted position.
+        $haveSource = !$d[9] -and (!$v2 -or $sourceComplete) -and $profiles.Count
+        if ($haveSource -and !(Test-ShengSprPdos $profiles MaxCurrentMa)) {
+            $contractWarnings += 'Invalid source PDO list'
+        } elseif ($haveSource -and ($index -lt 1 -or $index -gt $profiles.Count)) {
+            $contractWarnings += 'RDO position is outside the source PDO list'
+        } elseif ($haveSource) {
             $selected = $profiles[$index - 1]
             $r.Type = $selected.Type
             switch ($r.Type) {
@@ -144,16 +155,62 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
                 { $_ -in 'Fixed','Variable' } { $r.OperatingMa = (($rdo -shr 10) -band 1023) * 10 }
                 'Battery' { $r.OperatingWatts = (($rdo -shr 10) -band 1023) * 0.25 }
                 'PPS' {
-                    $r.VoltageMv = (($rdo -shr 9) -band 4095) * 20
+                    $r.VoltageMv = (($rdo -shr 9) -band 2047) * 20
                     $r.OperatingMa = ($rdo -band 127) * 50
                 }
             }
-            if ($r.Type -in 'Fixed','PPS') { $r.OperatingWatts = $r.VoltageMv * $r.OperatingMa / 1000000.0 }
+            if ($r.Type -in 'Fixed','PPS') {
+                if (!$r.OperatingMa -or $r.OperatingMa -gt $selected.MaxCurrentMa) {
+                    $contractWarnings += 'RDO operating current outside source PDO limits'
+                } elseif ($r.Type -eq 'PPS' -and (!$selected.MinMv -or $r.VoltageMv -lt $selected.MinMv -or
+                    $r.VoltageMv -gt $selected.MaxMv -or ($rdo -band 0x00300180))) {
+                    $contractWarnings += 'PPS RDO outside the advertised range or using reserved bits'
+                } else {
+                    $r.OperatingWatts = $r.VoltageMv * $r.OperatingMa / 1000000.0
+                }
+            }
         }
         $request = [pscustomobject]$r
     }
-    $protocol = 'Unknown'
+    # The RDO reports a request. The battery manager reports input readings
+    # independently. A stale request or a fallback charger can otherwise look
+    # like high-power PD. A sink PDO list is not proof of a hardware limit.
+    $sinkListsRequestedVoltage = $null
+    if ($request.Type -eq 'Fixed' -and $sinkProfiles.Count -and (Test-ShengSprPdos $sinkProfiles OperatingMa)) {
+        $sinkListsRequestedVoltage = @($sinkProfiles | Where-Object {
+            $_.Type -eq 'Fixed' -and $_.VoltageMv -eq $request.VoltageMv
+        }).Count -gt 0
+    }
+    $measuredMatchesRequest = $null
+    if ($request -and $request.VoltageMv -and $online -and $d[13]) {
+        # This comparison is a diagnostic heuristic, not a PD compliance test.
+        # Allow the wider of 0.5 V and 5% for different sampling times and load.
+        $tolerance = [Math]::Max(500, [int]($request.VoltageMv * 0.05))
+        $measuredMatchesRequest = [Math]::Abs([int64]$d[13] - $request.VoltageMv) -le $tolerance
+    }
+    # Match the driver's charger classification. RealType takes precedence
+    # over AdapterType, which can still show SDP on a PD connection.
     $portType = if ($d[11]) { $d[11] } else { $d[12] }
+    $bcTypeConflict = $pd -and $online -and $portType -in 1,2,3,4,9
+    if ($measuredMatchesRequest -eq $false) {
+        $contractWarnings += ('Measured voltage {0} mV conflicts with RDO voltage {1} mV' -f $d[13], $request.VoltageMv)
+    }
+    if ($bcTypeConflict) {
+        $contractWarnings += ('Battery manager reports USB types {0}/{1} while UCSI reports PD' -f $d[11], $d[12])
+    }
+    $contractStatus = if ($contractWarnings.Count) { 'Inconsistent' }
+                      elseif ($measuredMatchesRequest -eq $true) { 'Consistent' }
+                      else { 'Unknown' }
+    if ($overlap.Estimate -and $sinkListsRequestedVoltage -eq $false) {
+        $overlap = [pscustomobject]@{ Reason = 'Local sink list omits the requested fixed voltage and cannot establish a limit'; Estimate = $null }
+    } elseif ($overlap.Estimate -and $measuredMatchesRequest -eq $false) {
+        $overlap = [pscustomobject]@{ Reason = 'Observed voltage conflicts with the RDO'; Estimate = $null }
+    } elseif ($overlap.Estimate -and $bcTypeConflict) {
+        $overlap = [pscustomobject]@{ Reason = 'BC/charger type conflicts with the PD contract'; Estimate = $null }
+    } elseif ($overlap.Estimate -and $contractWarnings.Count) {
+        $overlap = [pscustomobject]@{ Reason = $contractWarnings[0]; Estimate = $null }
+    }
+    $protocol = 'Unknown'
     if ($ready -and !$connected) { $protocol = 'Disconnected' }
     elseif ($source) { $protocol = 'Source' }
     elseif ($pd -or ($online -and $portType -in 6,7,8)) {
@@ -164,7 +221,7 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         $protocol = @('Unknown','USB SDP','USB DCP','USB CDP','USB ACA','USB Type-C','PD','PD DRP','PPS','Apple Brick')[$portType]
     }
     [pscustomobject]@{
-        SampleVersion = $(if ($v2) { 2 } else { 1 })
+        SampleVersion = $(if ($v3) { 3 } elseif ($v2) { 2 } else { 1 })
         AgeSeconds = [math]::Round(($Now100ns - $stamp) / 1e7, 2)
         Protocol = $protocol
         UcsiReady = $ready
@@ -182,6 +239,11 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         FixedOverlapUnavailableReason = $overlap.Reason
         Request = $request
         RequestedWatts = $request.OperatingWatts
+        SinkListsRequestedVoltage = $sinkListsRequestedVoltage
+        MeasuredMatchesRequest = $measuredMatchesRequest
+        BcTypeConflict = $bcTypeConflict
+        ContractStatus = $contractStatus
+        ContractWarnings = $contractWarnings
         UsbOnlineReported = $online
         UsbVoltageMv = $(if ($online -and $d[13]) { $d[13] })
         UsbCurrentMa = $(if ($online -and $d[14]) { $d[14] })
@@ -190,6 +252,14 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         UsbInputLimitMa = $(if ($online -and $v2 -and ($d[27] -band 2)) { $d[29] })
         RealType = $(if ($online) { $d[11] })
         AdapterType = $(if ($online) { $d[12] })
+        # The USB property namespace is separate from Xiaomi's RealType.
+        UsbRealType = $(if ($extra -band 1) { $d[39] })
+        UsbVoltageMaxMv = $(if ($extra -band 2) { $d[40] })
+        UsbType = $(if ($extra -band 4) { $d[41] })
+        TypecCompliant = $(if ($extra -band 8) { $d[42] })
+        UsbTempRaw = $(if ($extra -band 16) { $d[43] })
+        UsbMoistureRaw = $(if ($extra -band 32) { $d[44] })
+        UcsiRechecks = $(if ($v3 -and $pd) { $d[45] })
         XiaomiPdo2Raw = $(if ($online -and $d[15]) { '0x{0:X8}' -f $d[15] })
         XiaomiApdoMaxRaw = $(if ($online -and $d[16]) { '0x{0:X8}' -f $d[16] })
     }
@@ -210,11 +280,11 @@ function Read-ShengUsbPdValue([string]$Name) {
 }
 
 function Get-ShengUsbPd {
-    foreach ($name in 'SampleV2','SampleV1') {
+    $sizes = [ordered]@{ SampleV3 = 184; SampleV2 = 152; SampleV1 = 96 }
+    foreach ($name in $sizes.Keys) {
         $sample = Read-ShengUsbPdValue $name
         if ($null -eq $sample) { continue }
-        $size = if ($name -eq 'SampleV2') { 152 } else { 96 }
-        if ($sample -isnot [byte[]] -or $sample.Length -ne $size) { throw "Invalid QcomAudio $name." }
+        if ($sample -isnot [byte[]] -or $sample.Length -ne $sizes[$name]) { throw "Invalid QcomAudio $name." }
         return ConvertFrom-ShengUsbPdSample $sample (Get-ShengInterruptTime)
     }
     throw 'No PD sample. Check that QcomAudio 2.4.25.4 or newer is running and restart Windows if the update is pending.'
@@ -222,7 +292,7 @@ function Get-ShengUsbPd {
 
 function Format-ShengUsbPd($Report) {
     $Report | Select-Object -Property * -ExcludeProperty SourcePdos,SinkPdos,Request,FixedOverlapEstimate | Format-List
-    if ($Report.Request) { 'PD request'; $Report.Request | Format-List }
+    if ($Report.Request) { 'PD request (compare with measured USB input)'; $Report.Request | Format-List }
     if ($Report.FixedOverlapEstimate) {
         'Highest fixed PDO overlap estimate (excludes PPS and runtime limits)'
         $Report.FixedOverlapEstimate | Format-List
