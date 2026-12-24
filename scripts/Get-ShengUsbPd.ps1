@@ -93,9 +93,10 @@ function Get-ShengFixedOverlap($SourcePdos, $SinkPdos) {
 }
 
 function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
-    if ($Sample.Length -notin 96,152,184) { throw 'Invalid QcomAudio PD sample size.' }
+    if ($Sample.Length -notin 96,152,184,208) { throw 'Invalid QcomAudio PD sample size.' }
     $v2 = $Sample.Length -ge 152
-    $v3 = $Sample.Length -eq 184
+    $v3 = $Sample.Length -ge 184
+    $v4 = $Sample.Length -eq 208
     $stamp = [BitConverter]::ToUInt64($Sample, 0)
     if (!$stamp -or $stamp -gt $Now100ns -or ($Now100ns - $stamp) -gt 750000000) {
         throw 'Stale USB PD telemetry. Check the device and try again.'
@@ -106,6 +107,10 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         throw 'Invalid QcomAudio SampleV2 count, state or flags.'
     }
     if ($v3 -and $d[38] -gt 63) { throw 'Invalid QcomAudio SampleV3 flags.' }
+    if ($v4 -and (($d[46] -gt 255 -and $d[46] -ne [uint32]::MaxValue) -or $d[47] -gt 255 -or
+        ($d[48] -gt 65535 -and $d[48] -ne [uint32]::MaxValue) -or $d[49] -gt 7)) {
+        throw 'Invalid QcomAudio SampleV4 status, command, error or recovery state.'
+    }
     $ready = [bool]$d[2]
     $connected = $ready -and ($d[6] -band 0x80000)
     $source = $connected -and ($d[6] -band 0x100000)
@@ -113,6 +118,19 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
     $pd = $sink -and ((($d[6] -shr 16) -band 7) -eq 3)
     $online = [bool]$d[10] -and (!$ready -or $sink)
     $extra = if ($v3 -and $online) { $d[38] } else { 0 }
+    # GET_CONNECTOR_STATUS byte 8 has two charging bits and four power budget
+    # bits. Bits 6 and 7 can be part of the PD version on UCSI 1.2 and later.
+    $haveRecovery = $v4 -and $sink
+    $haveStatus = $haveRecovery -and $d[46] -ne [uint32]::MaxValue
+    $budget = if ($haveStatus) { ($d[46] -shr 2) -band 15 }
+    $command = if ($haveRecovery -and $d[47]) { $d[47] }
+    $errorBits = if ($command -and $d[48] -ne [uint32]::MaxValue) { $d[48] }
+    $errorNames = @('UnrecognizedCommand','InvalidConnector','InvalidArgument','IncompatiblePartner',
+                    'CcCommunicationError','DeadBattery','ContractNegotiationFailure','Overcurrent',
+                    'Undefined','PartnerRejectedSwap','HardReset','PpmPolicyConflict','SwapRejected',
+                    'ReverseCurrentProtection','SinkPathRejected','ReservedBit15')
+    $recoveryStates = @('Idle','Pending','Sent','AcknowledgedAwaitingVoltage','VoltageRecovered',
+                        'Rejected','Unconfirmed','Skipped')
     $profiles = @(
         if ($pd) {
             for ($i = 0; $i -lt $d[8]; $i++) { ConvertFrom-ShengPdo $d[17 + $i] ($i + 1) }
@@ -225,7 +243,7 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         $protocol = @('Unknown','USB SDP','USB DCP','USB CDP','USB ACA','USB Type-C','PD','PD DRP','PPS','Apple Brick')[$portType]
     }
     [pscustomobject]@{
-        SampleVersion = $(if ($v3) { 3 } elseif ($v2) { 2 } else { 1 })
+        SampleVersion = $(if ($v4) { 4 } elseif ($v3) { 3 } elseif ($v2) { 2 } else { 1 })
         AgeSeconds = [math]::Round(($Now100ns - $stamp) / 1e7, 2)
         Protocol = $protocol
         UcsiReady = $ready
@@ -264,6 +282,22 @@ function ConvertFrom-ShengUsbPdSample([byte[]]$Sample, [uint64]$Now100ns) {
         UsbTempRaw = $(if ($extra -band 16) { $d[43] })
         UsbMoistureRaw = $(if ($extra -band 32) { $d[44] })
         UcsiRechecks = $(if ($v3 -and $pd) { $d[45] })
+        UcsiChargingStatus = $(if ($haveStatus) { @('NotCharging','Nominal','Slow','Trickle')[$d[46] -band 3] })
+        UcsiPowerBudgetReason = $budget
+        UcsiPowerBudgetLowered = $(if ($haveStatus) { [bool]($budget -band 1) })
+        UcsiReachingPowerBudgetLimit = $(if ($haveStatus) { [bool]($budget -band 2) })
+        UcsiLastFailedCommand = $(if ($command) { '0x{0:X2}' -f $command })
+        UcsiLastErrorStatus = $(if ($null -ne $errorBits) { '0x{0:X4}' -f $errorBits })
+        UcsiLastErrors = @(
+            if ($null -ne $errorBits) {
+                for ($i = 0; $i -lt $errorNames.Count; $i++) {
+                    if ($errorBits -band (1 -shl $i)) { $errorNames[$i] }
+                }
+            }
+        )
+        PdRecoveryState = $(if ($haveRecovery) { $recoveryStates[$d[49]] })
+        PdRecoveryAttempts = $(if ($haveRecovery) { $d[50] })
+        PdRecoveryOriginalMv = $(if ($haveRecovery -and $d[51]) { $d[51] })
         XiaomiPdo2Raw = $(if ($online -and $d[15]) { '0x{0:X8}' -f $d[15] })
         XiaomiApdoMaxRaw = $(if ($online -and $d[16]) { '0x{0:X8}' -f $d[16] })
     }
@@ -284,7 +318,7 @@ function Read-ShengUsbPdValue([string]$Name) {
 }
 
 function Get-ShengUsbPd {
-    $sizes = [ordered]@{ SampleV3 = 184; SampleV2 = 152; SampleV1 = 96 }
+    $sizes = [ordered]@{ SampleV4 = 208; SampleV3 = 184; SampleV2 = 152; SampleV1 = 96 }
     foreach ($name in $sizes.Keys) {
         $sample = Read-ShengUsbPdValue $name
         if ($null -eq $sample) { continue }

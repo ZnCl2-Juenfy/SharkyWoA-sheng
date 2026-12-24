@@ -276,10 +276,74 @@ if ($a.ContractStatus -ne 'Unknown' -or $a.RequestedWatts -or $a.Request.Voltage
     throw 'Partial PDO list used to decode RDO'
 }
 
+$data = [byte[]]::new(208)
+$v3.CopyTo($data, 0)
+Set-Field 7 0x230320C8
+Set-Field 13 4938
+Set-Field 14 1397
+Set-Field 46 0xCE # Slow, both budget flags, unrelated high bits set.
+Set-Field 47 9
+Set-Field 48 0x0A40
+Set-Field 49 3
+Set-Field 50 1
+Set-Field 51 9000
+$v4 = $data.Clone()
+$a = Read-Fixture | ConvertTo-Json -Depth 5 | ConvertFrom-Json
+if ($a.SampleVersion -ne 4 -or $a.UcsiRechecks -ne 2 -or $a.UsbRealType -ne 7 -or
+    $a.UcsiChargingStatus -ne 'Slow' -or $a.UcsiPowerBudgetReason -ne 3 -or
+    !$a.UcsiPowerBudgetLowered -or !$a.UcsiReachingPowerBudgetLimit -or
+    $a.UcsiLastFailedCommand -ne '0x09' -or $a.UcsiLastErrorStatus -ne '0x0A40' -or
+    ($a.UcsiLastErrors -join ',') -ne 'ContractNegotiationFailure,PartnerRejectedSwap,PpmPolicyConflict') {
+    throw 'Bad UCSI status or command error decoding'
+}
+if ($a.PdRecoveryState -ne 'AcknowledgedAwaitingVoltage' -or $a.PdRecoveryAttempts -ne 1 -or
+    $a.PdRecoveryOriginalMv -ne 9000 -or $a.ContractStatus -ne 'Inconsistent' -or
+    $a.RequestedWatts -ne 18 -or $a.MeasuredWatts -ne 6.898386) { throw 'Recovery ACK treated as power delivery' }
+Set-Field 46 0
+Set-Field 48 0
+Set-Field 49 0
+Set-Field 50 0
+Set-Field 51 0
+$a = Read-Fixture
+if ($a.UcsiChargingStatus -ne 'NotCharging' -or $a.UcsiPowerBudgetLowered -ne $false -or
+    $a.UcsiReachingPowerBudgetLimit -ne $false -or $a.UcsiLastErrorStatus -ne '0x0000' -or
+    $a.PdRecoveryState -ne 'Idle' -or $a.PdRecoveryAttempts -ne 0 -or $null -ne $a.PdRecoveryOriginalMv) {
+    throw 'Valid zero status mistaken for missing data'
+}
+Set-Field 46 ([uint32]::MaxValue)
+Set-Field 48 ([uint32]::MaxValue)
+$a = Read-Fixture
+if ($null -ne $a.UcsiChargingStatus -or $null -ne $a.UcsiPowerBudgetReason -or
+    $null -ne $a.UcsiPowerBudgetLowered -or $null -ne $a.UcsiReachingPowerBudgetLimit -or
+    !$a.UcsiLastFailedCommand -or $null -ne $a.UcsiLastErrorStatus -or $a.UcsiLastErrors.Count) {
+    throw 'Missing UCSI payload decoded as a valid status'
+}
+foreach ($index in 46,47,48,49) {
+    $data = $v4.Clone()
+    Set-Field $index $(if ($index -eq 49) { 8 } elseif ($index -eq 48) { 65536 } else { 256 })
+    Assert-Rejected { Read-Fixture }
+}
+foreach ($status in 0,0x001b0000) {
+    $data = $v4.Clone()
+    Set-Field 6 $status
+    $a = Read-Fixture
+    if ($a.UcsiChargingStatus -or $a.UcsiLastFailedCommand -or $a.UcsiLastErrorStatus -or
+        $a.UcsiLastErrors.Count -or $a.PdRecoveryState -or $null -ne $a.PdRecoveryAttempts -or
+        $a.PdRecoveryOriginalMv) { throw 'Stale recovery after detach or role swap' }
+}
+
 # Mock only reads, leaving the real registry untouched.
 function Get-ShengInterruptTime { 12000000 }
 function Read-ShengUsbPdValue([string]$Name) { return ,$values[$Name] }
 $values = @{ SampleV1 = $v1; SampleV2 = $v2; SampleV3 = $v3 }
+$values.SampleV4 = $v4
+if ((Get-ShengUsbPd).SampleVersion -ne 4) { throw 'V4 not preferred' }
+$values.SampleV4 = $v3
+Assert-Rejected { Get-ShengUsbPd }
+$values.SampleV4 = [byte[]]::new(208)
+Assert-Rejected { Get-ShengUsbPd }
+$values.Remove('SampleV4')
+if ($null -ne (Get-ShengUsbPd).PdRecoveryState) { throw 'Guessed recovery state on V3' }
 if ((Get-ShengUsbPd).SampleVersion -ne 3) { throw 'V3 not preferred' }
 $values.SampleV3 = $v2
 Assert-Rejected { Get-ShengUsbPd }
