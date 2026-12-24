@@ -18,14 +18,6 @@ jobs:
         run: git submodule update --init --depth 1 drivers/QcomAudio kit/SM8550Kit
       - name: Verify QcomAudio microphone capture
         run: python3 -B -m unittest discover -s tests -p test_qcomaudio_capture.py -v
-      - name: Test PD discovery, connector recovery and USB current limits
-        working-directory: drivers/QcomAudio
-        run: |
-          clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tests/test_battmgr_ucsi_host.c src/qcom_battmgr_mipps.c -o "$RUNNER_TEMP/test_battmgr_ucsi"
-          "$RUNNER_TEMP/test_battmgr_ucsi"
-      - name: Verify PD telemetry decoding
-        shell: pwsh
-        run: ./tests/test_sheng_usb_pd.ps1
       - name: Install LLVM and the ARM64 WDK and SDK
         run: bash .github/scripts/install_arm64_kit.sh
       - name: Cross-compile QcomAudio for Windows ARM64

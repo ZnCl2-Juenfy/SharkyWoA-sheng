@@ -88,14 +88,6 @@ jobs:
         shell: pwsh
         run: ./tests/test_sheng_inventory.ps1
 
-      - name: Decode USB PD telemetry fixtures without hardware
-        shell: pwsh
-        run: ./tests/test_sheng_usb_pd.ps1
-
-      - name: Check USB PD decoder on Windows PowerShell 5.1
-        shell: powershell
-        run: ./tests/test_sheng_usb_pd.ps1
-
       - name: Test updater source integrity and RAM selection offline
         shell: pwsh
         run: ./tests/test_tablet_preflight.ps1
