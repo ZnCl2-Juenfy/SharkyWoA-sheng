@@ -7,7 +7,7 @@ index aab3f83..91ad19f 100644
  ClassGuid={4D36E968-E325-11CE-BFC1-08002BE10318}
  Provider=%Provider%
 -DriverVer   = 12/22/2026,2.19.23.0
-+DriverVer   = 12/26/2026,2.19.32.0
++DriverVer   = 12/26/2026,2.19.33.0
  CatalogFile=Adreno740.cat
  PnpLockdown=1
  
@@ -58,8 +58,8 @@ index ac5fe2c..5e08c9a 100644
  1 VERSIONINFO
 -FILEVERSION     2,19,23,0
 -PRODUCTVERSION  2,19,23,0
-+FILEVERSION     2,19,32,0
-+PRODUCTVERSION  2,19,32,0
++FILEVERSION     2,19,33,0
++PRODUCTVERSION  2,19,33,0
  FILEFLAGSMASK   0x3fL
  FILEFLAGS       0x0L
  FILEOS          0x40004L
@@ -68,12 +68,12 @@ index ac5fe2c..5e08c9a 100644
              VALUE "CompanyName",      "SharkyWoA\0"
              VALUE "FileDescription",  "Adreno 740 WDDM 2.7 Kernel-Mode Display & 3D Driver\0"
 -            VALUE "FileVersion",      "2.19.23.0\0"
-+            VALUE "FileVersion",      "2.19.32.0\0"
++            VALUE "FileVersion",      "2.19.33.0\0"
              VALUE "InternalName",     "Adreno740.sys\0"
              VALUE "OriginalFilename", "Adreno740.sys\0"
              VALUE "ProductName",      "Adreno 740 WDDM Driver\0"
 -            VALUE "ProductVersion",   "2.19.23.0\0"
-+            VALUE "ProductVersion",   "2.19.32.0\0"
++            VALUE "ProductVersion",   "2.19.33.0\0"
          END
      END
      BLOCK "VarFileInfo"
@@ -109,7 +109,7 @@ index 309633d..cd5cc28 100644
  
      LogOpen();
 -    LogPrint("==== Adreno 740 WDDM 2.7 KMD v2.19.23.0 (rotation hold + shared VSYNC fallback) ====\n");
-+    LogPrint("==== Adreno 740 WDDM 2.7 KMD v2.19.32.0 (N81A dual DSC depth handoff) ====\n");
++    LogPrint("==== Adreno 740 WDDM 2.7 KMD v2.19.33.0 (N81A transient dual DSC trial) ====\n");
      LogFlush();
      MsmInit();
  
