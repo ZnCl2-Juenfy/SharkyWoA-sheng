@@ -19,7 +19,7 @@ arch = "ARM64"
 [components]
 SM8550Kit            = { repo = "SharkyWoA/SM8550Kit",            branch = "main", role = "soc-kit",               submodule = "kit/SM8550Kit" }
 UEFI-sheng           = { repo = "ZnCl2-Juenfy/UEFI-sheng",           branch = "main", role = "uefi-acpi",             submodule = "uefi/UEFI-sheng" }
-Adreno740-KMD        = { repo = "SharkyWoA/Adreno740-KMD",        branch = "main", role = "gpu-display-wddm-kmd",  submodule = "drivers/adreno740/kmd" }
+Adreno740-KMD        = { repo = "ZnCl2-Juenfy/Adreno740-KMD",        branch = "main", role = "gpu-display-wddm-kmd",  submodule = "drivers/adreno740/kmd" }
 Adreno740-UMD-Mesa   = { repo = "SharkyWoA/Adreno740-UMD-Mesa",   branch = "main", role = "gpu-vulkan-opengl-umd", submodule = "drivers/adreno740/umd/mesa_overlay" }
 Adreno740-D3D11-DXVK = { repo = "SharkyWoA/Adreno740-D3D11-DXVK", branch = "main", role = "gpu-d3d11-dxvk-bridge", submodule = "drivers/adreno740/umd/d3d11" }
 Adreno740-D3D12-VKD3D= { repo = "SharkyWoA/Adreno740-D3D12-VKD3D",branch = "main", role = "gpu-d3d12-vkd3d-bridge",submodule = "drivers/adreno740/umd/d3d12" }
