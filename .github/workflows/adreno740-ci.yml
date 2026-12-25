@@ -109,8 +109,8 @@ jobs:
           $rcPath = 'drivers/adreno740/kmd/src/adreno740.rc'
           [IO.File]::WriteAllText($rcPath, [IO.File]::ReadAllText($rcPath).Replace('SharkyWoA', 'Xiaomi'))
           $p = 'drivers/adreno740/kmd/src/disp.c'
-          $old = 'a740_hdr_build_sheng_edid(edid, "Xiaomi Pad 6S");'
-          $new = 'a740_hdr_build_sheng_edid(edid, "Pad 6S Pro   ");'
+          $old = 'a740_hdr_build_sheng_edid(edid, "Xiaomi Pad 6S", DispPanelBpc());'
+          $new = 'a740_hdr_build_sheng_edid(edid, "Pad 6S Pro   ", DispPanelBpc());'
           $text = [System.IO.File]::ReadAllText($p)
           if (-not $text.Contains($new)) {
             if (-not $text.Contains($old)) { throw 'EDID monitor-name anchor missing' }
