@@ -24,7 +24,7 @@
 	url = https://github.com/ZnCl2-Juenfy/QcomPower.git
 [submodule "drivers/QcomUsb"]
 	path = drivers/QcomUsb
-	url = https://github.com/SharkyWoA/QcomUsb.git
+	url = https://github.com/ZnCl2-Juenfy/QcomUsb.git
 [submodule "drivers/QcomWcn7850"]
 	path = drivers/QcomWcn7850
 	url = https://github.com/SharkyWoA/QcomWcn7850.git
