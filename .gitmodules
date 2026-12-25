@@ -6,7 +6,7 @@
 	url = https://github.com/SharkyWoA/Adreno740-UMD-Mesa.git
 [submodule "drivers/adreno740/umd/d3d11"]
 	path = drivers/adreno740/umd/d3d11
-	url = https://github.com/SharkyWoA/Adreno740-D3D11-DXVK.git
+	url = https://github.com/ZnCl2-Juenfy/Adreno740-D3D11-DXVK.git
 [submodule "drivers/adreno740/umd/d3d12"]
 	path = drivers/adreno740/umd/d3d12
 	url = https://github.com/SharkyWoA/Adreno740-D3D12-VKD3D.git
