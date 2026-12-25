@@ -21,7 +21,7 @@ SM8550Kit            = { repo = "SharkyWoA/SM8550Kit",            branch = "main
 UEFI-sheng           = { repo = "ZnCl2-Juenfy/UEFI-sheng",           branch = "main", role = "uefi-acpi",             submodule = "uefi/UEFI-sheng" }
 Adreno740-KMD        = { repo = "ZnCl2-Juenfy/Adreno740-KMD",        branch = "main", role = "gpu-display-wddm-kmd",  submodule = "drivers/adreno740/kmd" }
 Adreno740-UMD-Mesa   = { repo = "SharkyWoA/Adreno740-UMD-Mesa",   branch = "main", role = "gpu-vulkan-opengl-umd", submodule = "drivers/adreno740/umd/mesa_overlay" }
-Adreno740-D3D11-DXVK = { repo = "SharkyWoA/Adreno740-D3D11-DXVK", branch = "main", role = "gpu-d3d11-dxvk-bridge", submodule = "drivers/adreno740/umd/d3d11" }
+Adreno740-D3D11-DXVK = { repo = "ZnCl2-Juenfy/Adreno740-D3D11-DXVK",branch = "main", role = "gpu-d3d11-dxvk-bridge",submodule = "drivers/adreno740/umd/d3d11" }
 Adreno740-D3D12-VKD3D= { repo = "SharkyWoA/Adreno740-D3D12-VKD3D",branch = "main", role = "gpu-d3d12-vkd3d-bridge",submodule = "drivers/adreno740/umd/d3d12" }
 Adreno740-OpenCL     = { repo = "ZnCl2-Juenfy/Adreno740-OpenCL", branch = "main", role = "gpu-opencl-icd",        submodule = "drivers/adreno740/umd/opencl" }
 SM8550Perf           = { repo = "SharkyWoA/SM8550Perf",           branch = "main", role = "cpu-dvfs-thermal",      submodule = "drivers/SM8550Perf" }
