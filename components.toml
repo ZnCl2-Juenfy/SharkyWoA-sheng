@@ -35,4 +35,4 @@ QcomPower            = { repo = "ZnCl2-Juenfy/QcomPower",            branch = "m
 QcomSensors          = { repo = "SharkyWoA/QcomSensors",          branch = "main", role = "sensors-als-hall",      submodule = "drivers/QcomSensors" }
 QcomCamera           = { repo = "ZnCl2-Juenfy/QcomCamera",           branch = "main", role = "camera",                submodule = "drivers/QcomCamera" }
 QcomIris             = { repo = "SharkyWoA/QcomIris",             branch = "main", role = "video-codec-iris",      submodule = "drivers/QcomIris" }
-QcomUsb              = { repo = "SharkyWoA/QcomUsb",              branch = "main", role = "usb-dp",                submodule = "drivers/QcomUsb" }
+QcomUsb              = { repo = "ZnCl2-Juenfy/QcomUsb",           branch = "main", role = "usb-dp",                submodule = "drivers/QcomUsb" }
