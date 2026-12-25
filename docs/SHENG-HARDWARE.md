@@ -1,5 +1,16 @@
 # 小米平板 6S Pro 12.4 硬件信息与频率测试
 
+## 核对 HWiNFO 和 Windows 硬件信息
+
+在 PowerShell 7 中运行 `./scripts/Get-ShengHardware.ps1 -Json`。下列字段可与 HWiNFO 的“主板 → SMBIOS DMI”逐项对照。
+
+- `Smbios.Ranks` 来自 Type 17。安装版固件核对 SMEM 603 v7 中的两段 Rank 容量，只有合计与板载内存容量一致才填写。四条 Type 37 记录连接同一个内存设备，通道数和 Rank 数分别报告。
+- `Smbios.UsbCPorts` 和 `Smbios.OnboardDevices` 分别读取 Type 8、Type 41。Adreno 740、Aqstic 和 UFS 控制器使用片上设备记录。第三方工具仍可能需要自己的显卡型号数据库。
+- `Panel` 读取内屏 XMI6500 的 EDID 名称和详细时序。只有单屏且能确认活动显示模式时才列出 `Current mode`。在一台 12 GB 平板上，Windows 当前为 3048 × 2032、120 Hz，驱动生成的首条 EDID 时序换算约 98.88 Hz。实际帧率需要另行测量。
+- 主板与机箱按固件实际分配的句柄关联。安装版只从启动设备树对应节点读取版本、序列号、资产标签等字段。整机序列号只用于 Type 1。缺少可靠来源的字段保留为空，脚本默认不导出序列号。
+
+旧固件缺少相应记录时，新的查询脚本也可能返回空值。刷新固件后，HWiNFO 是否采用新记录仍取决于它读取的接口。
+
 ## 8、12、16 GB 版 CPU 反馈
 
 `a169d18` 实机启动时固件报告安装表成功，但 Windows 在 8 个核心上均记录事件 54，CPU 7 仍为 2925 MHz。此次启动的 `HalAmuInformation` 返回 0，系统未确认 AMU 可用。

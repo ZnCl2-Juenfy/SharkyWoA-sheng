@@ -34,7 +34,7 @@ function Read-ShengCppcLog {
     } finally { $file.Dispose() }
 }
 
-function Get-ShengCpuInventory {
+function Get-ShengCpuInventory([ref]$Smbios) {
     # Windows power data, firmware rating and requested EPSS votes are distinct.
     $data = [ordered]@{
         SmbiosMaxMHz = $null
@@ -76,31 +76,62 @@ namespace Sheng {
             for (int i = 0; i < n; i += 4) if (BitConverter.ToUInt32(tables, i) == 0x54445353) count++;
             return count;
         }
-        public static int MaxMHz(out int channels) {
-            int mhz = 0, device = -1, linked = -1;
-            channels = 0;
+        public sealed class SmbiosInfo {
+            public int MaxMHz, LinkedChannels;
+            public int? Ranks, UsbCPorts;
+            public string[] OnboardDevices;
+        }
+        public static SmbiosInfo ReadSmbios() {
             const uint rsmb = 0x52534d42;
             uint n = GetSystemFirmwareTable(rsmb, 0, null, 0);
             if (n < 8 || n > 16777216) throw new InvalidOperationException("Invalid RSMB size");
             byte[] b = new byte[n];
             if (GetSystemFirmwareTable(rsmb, 0, b, n) != n || BitConverter.ToUInt32(b,4) != n-8)
                 throw new InvalidOperationException("Incomplete RSMB");
+            return DecodeSmbios(b);
+        }
+        public static SmbiosInfo DecodeSmbios(byte[] b) {
+            int device = -1, linked = -1;
+            var info = new SmbiosInfo();
+            var onboard = new System.Collections.Generic.List<string>();
             for (int i=8; i+4<=b.Length && b[i]!=127;) {
                 int len=b[i+1];
-                if (len<4 || i+len>b.Length) break;
-                if (b[i]==4 && len>=22 && mhz==0) mhz = BitConverter.ToUInt16(b,i+20);
-                if (b[i]==17) device = device == -1 ? BitConverter.ToUInt16(b,i+2) : -2;
+                if (len<4 || i+len>b.Length) throw new InvalidOperationException("Invalid SMBIOS record");
+                if (b[i]==4 && len>=22 && info.MaxMHz==0) info.MaxMHz = BitConverter.ToUInt16(b,i+20);
+                if (b[i]==8 && len>=9 && b[i+7]==0x23 && b[i+8]==0x10)
+                    info.UsbCPorts = (info.UsbCPorts ?? 0) + 1;
+                if (b[i]==17) {
+                    device = device == -1 ? BitConverter.ToUInt16(b,i+2) : -2;
+                    // SMBIOS 3.10 expanded the rank field from four to five bits.
+                    int mask = b[1]>3 || (b[1]==3 && b[2]>=10) ? 31 : 15;
+                    if (len>=28 && BitConverter.ToUInt16(b,i+12)!=0 && (b[i+27] & mask)!=0)
+                        info.Ranks = b[i+27] & mask;
+                }
                 if (b[i]==37 && len==10 && b[i+6]==1) {
                     int handle = BitConverter.ToUInt16(b,i+8);
                     linked = linked == -1 || linked == handle ? handle : -2;
-                    channels++;
+                    info.LinkedChannels++;
+                }
+                // Use only enabled Type 41 classes. Never export firmware strings or identifiers.
+                if (b[i]==41 && len>=11) {
+                    switch (b[i+5]) {
+                        case 0x83: onboard.Add("Video"); break;
+                        case 0x87: onboard.Add("Audio"); break;
+                        case 0x8B: onboard.Add("Wi-Fi"); break;
+                        case 0x8C: onboard.Add("Bluetooth"); break;
+                        case 0x90: onboard.Add("UFS"); break;
+                        case 0x92: onboard.Add("GPU"); break;
+                    }
                 }
                 i+=len;
                 while (i+1<b.Length && (b[i]!=0 || b[i+1]!=0)) i++;
+                if (i+1>=b.Length) throw new InvalidOperationException("Truncated SMBIOS strings");
                 i+=2;
             }
-            if (device < 0 || device != linked) channels = 0;
-            return mhz;
+            if (device < 0) info.Ranks = null;
+            if (device < 0 || device != linked) info.LinkedChannels = 0;
+            info.OnboardDevices = onboard.ToArray();
+            return info;
         }
         public static uint[] Power() {
             uint n=GetActiveProcessorCount(0xffff);
@@ -131,10 +162,10 @@ namespace Sheng {
         }
     } catch { $data.Notes += $_.Exception.GetBaseException().Message; return [pscustomobject]$data }
     try {
-        $linked = 0
-        $max = [Sheng.CpuReader]::MaxMHz([ref]$linked)
-        $data.LinkedMemoryChannels = $linked
-        if ($max) { $data.SmbiosMaxMHz = $max } else { $data.Notes += 'SMBIOS Type 4 maximum unavailable' }
+        $tables = [Sheng.CpuReader]::ReadSmbios()
+        $data.LinkedMemoryChannels = $tables.LinkedChannels
+        if ($null -ne $Smbios) { $Smbios.Value = $tables }
+        if ($tables.MaxMHz) { $data.SmbiosMaxMHz = $tables.MaxMHz } else { $data.Notes += 'SMBIOS Type 4 maximum unavailable' }
     } catch { $data.Notes += "SMBIOS: $($_.Exception.GetBaseException().Message)" }
     try {
         $rows = [Sheng.CpuReader]::Power()
@@ -336,6 +367,26 @@ function Get-ShengDdrInventory([string[]]$Lines) {
     [pscustomobject]$ddr
 }
 
+function Get-ShengPanel {
+    # Only match the built-in sheng panel. Never return an instance path or monitor serial.
+    try {
+        $monitors = @(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID -Property Active,InstanceName,UserFriendlyName -ErrorAction Stop |
+            Where-Object Active)
+        $panel = @($monitors | Where-Object { $_.InstanceName -like 'DISPLAY\XMI6500\*' })
+        if ($panel.Count -ne 1) { return }
+        $label = (-join [char[]]$panel[0].UserFriendlyName).Trim([char]0).Trim()
+        $rates = @()
+        $descriptors = @(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction SilentlyContinue |
+            Where-Object { $_.Active -and $_.InstanceName -eq $panel[0].InstanceName })
+        foreach ($mode in $descriptors.MonitorSourceModes) {
+            if ($mode.HorizontalActivePixels -ne 3048 -or $mode.VerticalActivePixels -ne 2032 -or $mode.PixelClockRate -le 0) { continue }
+            $totals = (3048 + $mode.HorizontalBlankingPixels) * (2032 + $mode.VerticalBlankingPixels)
+            $rates += [math]::Round($mode.PixelClockRate / $totals, 2)
+        }
+        [pscustomobject]@{ Product='XMI6500'; Name=$label; OnlyActiveMonitor=($monitors.Count -eq 1); EdidNativeModesHz=$rates }
+    } catch { Write-Verbose 'Internal monitor information unavailable.' }
+}
+
 function Get-ShengFields($Inventory, [switch]$ShowMemorySerial) {
     # Do not apply sheng constants to a PC running the inventory script.
     if ($Inventory.System.Manufacturer -ne 'Xiaomi' -or $Inventory.System.Model -ne 'Pad 6S Pro 12.4' -or
@@ -385,6 +436,28 @@ function Get-ShengFields($Inventory, [switch]$ShowMemorySerial) {
     }
     New-Field CPU 'TDP' $null 'No published per-CPU rating'
 
+    $tables = $Inventory.Smbios
+    if ($tables.UsbCPorts -gt 0) {
+        New-Field Board 'USB-C ports' $tables.UsbCPorts 'SMBIOS Type 8 external USB Type-C connectors'
+    }
+    if ($tables.OnboardDevices.Count) {
+        New-Field Board 'Onboard devices' ($tables.OnboardDevices -join ', ') 'SMBIOS Type 41 enabled device classes'
+    }
+    if ($Inventory.Panel.Product -eq 'XMI6500') {
+        New-Field Panel 'EDID product' $Inventory.Panel.Product 'WmiMonitorID, internal display'
+        New-Field Panel 'EDID name' (Read-Label $Inventory.Panel.Name) 'Driver-generated monitor descriptor'
+        if ($Inventory.Panel.EdidNativeModesHz.Count) {
+            New-Field Panel 'EDID timings' (($Inventory.Panel.EdidNativeModesHz -join ', ') + ' Hz') '3048 x 2032 descriptor timings, independent of active mode'
+        }
+        $active = @($Inventory.Display | Where-Object {
+            $_.CurrentHorizontalResolution -gt 0 -and $_.CurrentVerticalResolution -gt 0 -and $_.CurrentRefreshRate -gt 1
+        })
+        if ($Inventory.Panel.OnlyActiveMonitor -and $active.Count -eq 1) {
+            $mode = '{0} x {1} @ {2} Hz' -f $active[0].CurrentHorizontalResolution,$active[0].CurrentVerticalResolution,$active[0].CurrentRefreshRate
+            New-Field Panel 'Current mode' $mode 'Win32_VideoController, Windows desktop mode'
+        }
+    }
+
     $ram = if ($Inventory.Memory.Count -eq 1) { $Inventory.Memory[0] }
     $probe = $Inventory.DdrProbe
     $vendor = Read-Label $ram.Manufacturer
@@ -405,6 +478,9 @@ function Get-ShengFields($Inventory, [switch]$ShowMemorySerial) {
     # family even when the product specification lists LPDDR5X.
     $smemType = switch ($probe.DeviceType) { 8 { 'LPDDR5' } 9 { 'LPDDR5X' } default { $null } }
     New-Field Memory 'Device locator' (Read-Label $ram.DeviceLocator) 'SMBIOS Type 17'
+    if ($ram -and $tables.Ranks -gt 0) {
+        New-Field Memory 'Ranks' $tables.Ranks 'SMBIOS Type 17 attributes'
+    }
     New-Field Memory 'Type' $type 'SMBIOS Type 17 platform label'
     New-Field Memory 'Firmware type' $smemType 'SMEM 603 device_type'
     New-Field Memory 'Frequency' $null 'No live DRAM clock counter'
@@ -473,17 +549,20 @@ $system = Get-CimInstance Win32_ComputerSystem
 $cpu = Get-CimInstance Win32_Processor | Select-Object Name,MaxClockSpeed,CurrentClockSpeed,NumberOfCores,NumberOfLogicalProcessors,Family,L2CacheSize,L3CacheSize
 $memoryProperties = @('Manufacturer','Capacity','Speed','ConfiguredClockSpeed','SMBIOSMemoryType','DataWidth','TotalWidth','DeviceLocator','BankLabel','PartNumber','FormFactor','MemoryType')
 if ($IncludeMemorySerial) { $memoryProperties += 'SerialNumber' }
+$smbios = $null
 $hardware = [ordered]@{
     System = $system | Select-Object Manufacturer,Model,SystemFamily,SystemSKUNumber,SystemType
     Firmware = Get-CimInstance Win32_BIOS | Select-Object Manufacturer,SMBIOSBIOSVersion,SMBIOSMajorVersion,SMBIOSMinorVersion
     Board = Get-CimInstance Win32_BaseBoard | Select-Object Manufacturer,Product,Version
     Processor = $cpu
-    CpuFrequency = Get-ShengCpuInventory
+    CpuFrequency = Get-ShengCpuInventory -Smbios ([ref]$smbios)
+    Smbios = $smbios
     Cache = @(Get-CimInstance Win32_CacheMemory | Select-Object Purpose,InstalledSize,MaxCacheSize,Associativity)
     Memory = @(Get-CimInstance Win32_PhysicalMemory | Select-Object -Property $memoryProperties)
     MemoryArray = @(Get-CimInstance Win32_PhysicalMemoryArray -ErrorAction SilentlyContinue | Select-Object MemoryDevices,Use,Location)
     DdrProbe = Get-ShengDdrInventory -Lines $system.OEMStringArray
     Display = @(Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion,CurrentHorizontalResolution,CurrentVerticalResolution,CurrentRefreshRate,Status,ConfigManagerErrorCode,AdapterRAM)
+    Panel = Get-ShengPanel
     GpuMemory = Get-ShengGpuMemory
     Storage = @(Get-CimInstance Win32_DiskDrive | Sort-Object Size -Descending | Select-Object Model,Size,InterfaceType)
     Battery = @(Get-CimInstance Win32_Battery | Select-Object Name,Chemistry,DesignVoltage)

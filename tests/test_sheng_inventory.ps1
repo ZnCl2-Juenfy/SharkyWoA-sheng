@@ -27,6 +27,38 @@ function Confirm-Field($Rows, $Field, $Expected) {
     $found = @($Rows | Where-Object { $_.Field -eq $Field })
     if ($found.Count -ne 1 -or $found[0].Value -ne $Expected) { throw "Unexpected value for $Field" }
 }
+# Use deliberately unrelated channel and rank counts. Upper Type 17 bits are flags.
+$header = [byte[]]@(0,3,10,0,0,0,0,0)
+$ramRow = [byte[]]::new(30)
+$ramRow[0]=17; $ramRow[1]=28; $ramRow[2]=5; $ramRow[13]=48; $ramRow[27]=0x42
+$records = [byte[]]@(
+    8,9,6,0,0,0,0,0x23,0x10,0,0,
+    8,9,7,0,0,0,0,0x12,0x10,0,0,
+    41,11,8,0,1,0x90,1,255,255,255,255,65,0,0,
+    41,11,9,0,1,0x07,1,255,255,255,255,66,0,0,
+    41,11,10,0,1,0x83,1,255,255,255,255,67,0,0,
+    127,4,255,255,0,0)
+$mock.Smbios = [Sheng.CpuReader]::DecodeSmbios($header + $ramRow + $records)
+$mock.Panel = @{ Product='XMI6500'; Name='Pad 6S Pro'; OnlyActiveMonitor=$true; EdidNativeModesHz=@(98.88,60.02) }
+$mock.Display = @(@{ CurrentHorizontalResolution=3048; CurrentVerticalResolution=2032; CurrentRefreshRate=120 })
+$panelFields = Get-ShengFields $mock
+Confirm-Field $panelFields 'USB-C ports' 1
+Confirm-Field $panelFields 'Onboard devices' 'UFS, Video'
+Confirm-Field $panelFields 'Ranks' 2
+Confirm-Field $panelFields 'EDID product' 'XMI6500'
+Confirm-Field $panelFields 'EDID name' 'Pad 6S Pro'
+Confirm-Field $panelFields 'EDID timings' '98.88, 60.02 Hz'
+Confirm-Field $panelFields 'Current mode' '3048 x 2032 @ 120 Hz'
+$mock.Panel.OnlyActiveMonitor=$false
+$mock.Smbios = [Sheng.CpuReader]::DecodeSmbios($header + $ramRow + $ramRow)
+if (Get-ShengFields $mock | Where-Object Field -In 'Current mode','Ranks','USB-C ports','Onboard devices') {
+    throw 'Inferred a single-panel mode or unsupported SMBIOS data'
+}
+$ramRow[27]=0
+$mock.Smbios = [Sheng.CpuReader]::DecodeSmbios($header + $ramRow)
+if ($null -ne $mock.Smbios.Ranks) { throw 'Treated an unknown rank as a count' }
+$mock.Panel=$null
+$mock.Smbios=$null
 $fields = Get-ShengFields $mock
 foreach ($name in @('Qualcomm(R) Adreno(TM) 740', "Adreno$([char]0x2122) 740", 'Adreno 740')) {
     $mock.GpuMemory.Name = $name
