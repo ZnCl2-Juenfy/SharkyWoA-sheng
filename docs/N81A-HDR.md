@@ -21,3 +21,19 @@ HDR 标称峰值为 900 尼特，全屏参考值为 700 尼特，实际亮度需
 - [小米产品规格](https://www.mi.com/global/product/xiaomi-pad-6s-pro-124/specs/)
 - [MiCode sheng 背光实现](https://github.com/MiCode/vendor_opensource_display-drivers/blob/6461221b68908b990e1fa2b60feaa812cb944ef5/msm/mi_disp/mi_backlight_ktz8866.c)
 - [MiCode N81A DSC 参数](https://github.com/MiCode/vendor_qcom_proprietary_display-devicetree/blob/0af012cb525b81e293ddc83a5a5c41538946489a/display/dsi-panel-n81a-36-02-0a-dualdsi-dsc-lcd-video-qcomcommon.dtsi)
+
+## 七档刷新率测试（Adreno 740 2.19.39.0）
+
+内屏使用小米 N81A 量产面板的三组时序，提供 30、48、50、60、90、120、144 Hz。首选模式仍为 120 Hz。在 Windows“设置 → 系统 → 屏幕 → 高级显示”中手动选择。切换时驱动核对两路 DSI 完成状态及扫描时序，异常时尝试恢复上一个档位。请保存工作后再试，出现花屏、闪烁或触控异常时回到 120 Hz。
+
+这些是离散刷新率。驱动没有声明逐帧 VRR、Windows 原生 DRR 或新的 HDR 认证。若 Windows 的“可变刷新频率”仍显示“不支持”，可通过下列命令单独检查七档是否可用。
+
+只连接内屏，在包根目录执行。第一条只读，第二条临时切到 90 Hz，三秒后尝试恢复。第三条是可选的空闲切档，30 秒没有输入时降到 60 Hz，恢复操作后切回启动脚本时的刷新率。它不会自行启动，也不检测视频帧率。播放视频和游戏时可用 Ctrl+C 退出。请勿同时使用其他刷新率自动切换工具。
+
+```powershell
+.\scripts\Invoke-ShengRefresh.ps1
+.\scripts\Invoke-ShengRefresh.ps1 -Action Trial -TrialHz 90
+.\scripts\Invoke-ShengRefresh.ps1 -Action Auto -IdleHz 60 -IdleSeconds 30
+```
+
+脚本不保存系统显示配置。检测到手动改档或连接外屏时会停止接管。强制结束进程或改变屏幕拓扑后可能需要手动选回原档位。

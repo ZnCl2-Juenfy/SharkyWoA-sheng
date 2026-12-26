@@ -67,6 +67,7 @@ jobs:
       - run: CC=clang-18 python3 drivers/adreno740/kmd/tests/test_submit_waits.py
       - run: CC=clang-18 python3 drivers/adreno740/kmd/tests/test_vidmm.py
       - run: CC=clang-18 python3 drivers/adreno740/kmd/tests/test_vsync.py
+      - run: CC=clang-18 python3 drivers/adreno740/kmd/tests/test_dfps.py
       - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror -DADRN_HOST_TEST=1 drivers/adreno740/kmd/tests/test_disp_cursor_host.c drivers/adreno740/kmd/src/disp_mpo.c drivers/adreno740/kmd/src/dp.c -o /tmp/test_disp_cursor && /tmp/test_disp_cursor
       - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror drivers/adreno740/kmd/tests/test_msm_present_host.c -o /tmp/test_msm_present && /tmp/test_msm_present
       - run: clang-18 -fsanitize=address,undefined -O1 -g -Wall -Wextra -Werror drivers/adreno740/umd/d3d11/tests/test_d3d11_dxvk_host.c -o /tmp/test_d3d11_dxvk_new && /tmp/test_d3d11_dxvk_new
