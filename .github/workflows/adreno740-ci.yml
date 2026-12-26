@@ -182,7 +182,7 @@ jobs:
           "UM_VER=$umVer"     | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "Kits: KM=$kmVer ($kitsDir) UM=$umVer ($umRoot)"
 
-      - name: Compile Adreno740.sys (WDDM 2.7 ARM64 KMD) & fd740_d3d12umd.dll
+      - name: Compile Adreno740.sys (WDDM 3.0 ARM64 KMD) & fd740_d3d12umd.dll
         shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
